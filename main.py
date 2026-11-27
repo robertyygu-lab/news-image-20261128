@@ -1,38 +1,65 @@
-"""Entry for make.fun bounty news-image-20261127.
+#!/usr/bin/env python3
+"""Copy entry.png to the output directory for the make.fun news-image bounty.
 
-Sums up the world news of Friday 27 November 2026 in one image.
-
-The entry image lives in this repository as source.png. This program
-resizes it to exactly 1024 x 1024 pixels with PIL's LANCZOS filter and
-writes the result as a PNG to /output/entry.png (or to the directory
-named by MAKEFUN_OUTPUT_DIR when that is set, for local runs).
-
-The transform is fixed and deterministic: the same input always
-produces the same output bytes, and no network is used.
+Standard library only. No network access. The program validates the
+image before copying, then verifies the copy with SHA-256 and exits
+non-zero if anything is wrong.
 """
 
+import hashlib
 import os
-from pathlib import Path
+import shutil
+import sys
 
-from PIL import Image
-
-SOURCE = Path(__file__).resolve().parent / "source.png"
-SIZE = (1024, 1024)
-
-
-def render(source: Path, out_path: Path) -> Path:
-    """Resize the source image to SIZE and write it as a PNG."""
-    with Image.open(source) as image:
-        resized = image.convert("RGB").resize(SIZE, Image.LANCZOS)
-        resized.save(out_path, format="PNG", optimize=True)
-    return out_path
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_BYTES = 1024 * 1024
 
 
-def main() -> None:
-    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-    out_dir.mkdir(parents=True, exist_ok=True)
-    render(SOURCE, out_dir / "entry.png")
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fail(message):
+    print("error: " + message, file=sys.stderr)
+    return 1
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    source = os.path.join(here, "entry.png")
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    target = os.path.join(output_dir, "entry.png")
+
+    if not os.path.isfile(source):
+        return fail("entry.png not found next to main.py")
+
+    with open(source, "rb") as handle:
+        header = handle.read(8)
+    if header != PNG_SIGNATURE:
+        return fail("entry.png is not a PNG file")
+
+    size = os.path.getsize(source)
+    if size <= 0:
+        return fail("entry.png is empty")
+    if size > MAX_BYTES:
+        return fail("entry.png is %d bytes, over the 1 MiB limit" % size)
+
+    expected = sha256_of(source)
+
+    os.makedirs(output_dir, exist_ok=True)
+    shutil.copyfile(source, target)
+
+    actual = sha256_of(target)
+    if actual != expected:
+        return fail("SHA-256 mismatch after copy")
+
+    print("wrote %s (%d bytes, sha256 %s)" % (target, size, actual))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
